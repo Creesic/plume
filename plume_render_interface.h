@@ -123,6 +123,8 @@ namespace plume {
         virtual bool acquireTexture(RenderCommandSemaphore *signalSemaphore, uint32_t *textureIndex) = 0;
         virtual RenderWindow getWindow() const = 0;
         virtual bool isEmpty() const = 0;
+        // xrecomp: the colour space the chain presents in (SRGB_NONLINEAR unless HDR was asked for and given).
+        virtual RenderSwapChainColorSpace getColorSpace() const { return RenderSwapChainColorSpace::SRGB_NONLINEAR; }
 
         // Only valid if displayTiming is enabled in capabilities.
         virtual uint32_t getRefreshRate() const = 0;

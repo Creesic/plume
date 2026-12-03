@@ -1152,10 +1152,18 @@ namespace plume {
         bool allowOnlyBuffers = false;
     };
 
+    // xrecomp: HDR output. SCRGB_LINEAR wants R16G16B16A16_FLOAT (linear, 1.0 = 80 nits).
+    enum class RenderSwapChainColorSpace {
+        SRGB_NONLINEAR,
+        SCRGB_LINEAR
+    };
+
     struct RenderSwapChainDesc {
         RenderWindow renderWindow = {};
         RenderFormat format = RenderFormat::UNKNOWN;
         uint32_t textureCount = 0;
+        // xrecomp: asked for; the chain's getColorSpace() says what it got.
+        RenderSwapChainColorSpace colorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR;
 
         // The capability for presentWait must be supported by the RenderDevice.
         bool enablePresentWait = false;

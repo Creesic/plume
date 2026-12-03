@@ -1341,6 +1341,7 @@ namespace plume {
         }
 
         d3d = static_cast<IDXGISwapChain3 *>(swapChain1);
+        applyColorSpace();
         d3d->SetMaximumFrameLatency(desc.maxFrameLatency);
         waitableObject = d3d->GetFrameLatencyWaitableObject();
 
@@ -1419,8 +1420,24 @@ namespace plume {
             return false;
         }
 
+        applyColorSpace();
         setTextures();
         return true;
+    }
+
+    // xrecomp: HDR output. An FP16 chain asked for scRGB is told so, when DXGI
+    // can present it; otherwise it reports sRGB and the caller rebuilds an SDR chain.
+    void D3D12SwapChain::applyColorSpace() {
+        colorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR;
+        if (desc.colorSpace != RenderSwapChainColorSpace::SCRGB_LINEAR || nativeFormat != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            return;
+        }
+        UINT support = 0;
+        if (SUCCEEDED(d3d->CheckColorSpaceSupport(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, &support))
+            && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)
+            && SUCCEEDED(d3d->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709))) {
+            colorSpace = RenderSwapChainColorSpace::SCRGB_LINEAR;
+        }
     }
 
     bool D3D12SwapChain::needsResize() const {

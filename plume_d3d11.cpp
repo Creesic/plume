@@ -713,8 +713,13 @@ namespace plume {
         uint32_t height = 0;
         // D3D11 always renders to buffer 0; the runtime rotates the rest.
         std::unique_ptr<D3D11Texture> texture;
+        // xrecomp: HDR output, as asked for and as given (flip model only).
+        RenderSwapChainColorSpace wantedColorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR;
+        RenderSwapChainColorSpace colorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR;
 
         bool create(const RenderSwapChainDesc &desc);
+        void applyColorSpace();
+        RenderSwapChainColorSpace getColorSpace() const override { return colorSpace; }
         void acquireBuffer();
         bool present(uint32_t textureIndex, RenderCommandSemaphore **, uint32_t) override;
         void wait() override { }
@@ -1984,6 +1989,8 @@ namespace plume {
         }
 
         factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
+        wantedColorSpace = desc.colorSpace;
+        applyColorSpace();
         if (desc.maxFrameLatency > 0) {
             ComPtr<IDXGIDevice1> dxgiDevice;
             if (SUCCEEDED(device->d3d.As(&dxgiDevice))) dxgiDevice->SetMaximumFrameLatency(desc.maxFrameLatency);
@@ -2046,12 +2053,30 @@ namespace plume {
 
         width = newWidth;
         height = newHeight;
+        applyColorSpace();
         ComPtr<ID3D11Texture2D> buffer;
         swapChain->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf()));
         texture->resource = buffer;
         texture->desc.width = width;
         texture->desc.height = height;
         return true;
+    }
+
+    // xrecomp: HDR output. An FP16 flip-model chain asked for scRGB is told so,
+    // when DXGI can present it; otherwise it reports sRGB and the caller rebuilds SDR.
+    void D3D11SwapChain::applyColorSpace() {
+        colorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR;
+        if (wantedColorSpace != RenderSwapChainColorSpace::SCRGB_LINEAR || !flipModel || format != RenderFormat::R16G16B16A16_FLOAT) {
+            return;
+        }
+        ComPtr<IDXGISwapChain3> chain3;
+        UINT support = 0;
+        if (SUCCEEDED(swapChain.As(&chain3))
+            && SUCCEEDED(chain3->CheckColorSpaceSupport(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, &support))
+            && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)
+            && SUCCEEDED(chain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709))) {
+            colorSpace = RenderSwapChainColorSpace::SCRGB_LINEAR;
+        }
     }
 
     // D3D11Device

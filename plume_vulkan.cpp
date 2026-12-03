@@ -69,6 +69,8 @@ namespace plume {
 #   if defined(_WIN64)
         // Needed by VK_EXT_full_screen_exclusive.
         VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+        // xrecomp: HDR output (scRGB surface formats).
+        VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME,
 #   endif
 #   if defined(__APPLE__)
         // Tells the system Vulkan loader to enumerate portability drivers, if supported.
@@ -2355,8 +2357,23 @@ namespace plume {
 
         // Check if the format we requested is part of the supported surface formats.
         std::vector<VkSurfaceFormatKHR> compatibleSurfaceFormats;
-        VkFormat requestedFormat = toVk(desc.format);
-        for (uint32_t i = 0; i < surfaceFormatCount; i++) {
+        // xrecomp: HDR output: scRGB when the surface offers it (VK_EXT_swapchain_colorspace);
+        // otherwise the SDR format, and getColorSpace() says so.
+        if (desc.colorSpace == RenderSwapChainColorSpace::SCRGB_LINEAR) {
+            for (uint32_t i = 0; i < surfaceFormatCount; i++) {
+                if ((surfaceFormats[i].format == VK_FORMAT_R16G16B16A16_SFLOAT) && (surfaceFormats[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)) {
+                    compatibleSurfaceFormats.emplace_back(surfaceFormats[i]);
+                    this->desc.format = RenderFormat::R16G16B16A16_FLOAT;
+                    colorSpace = RenderSwapChainColorSpace::SCRGB_LINEAR;
+                    break;
+                }
+            }
+            if (compatibleSurfaceFormats.empty()) {
+                this->desc.format = RenderFormat::B8G8R8A8_UNORM;
+            }
+        }
+        VkFormat requestedFormat = toVk(this->desc.format);
+        for (uint32_t i = 0; compatibleSurfaceFormats.empty() && (i < surfaceFormatCount); i++) {
             if (surfaceFormats[i].format == requestedFormat) {
                 compatibleSurfaceFormats.emplace_back(surfaceFormats[i]);
                 break;

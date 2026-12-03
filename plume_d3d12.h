@@ -112,8 +112,11 @@ namespace plume {
         uint32_t refreshRate = 0;
         bool vsyncEnabled = true;
         UINT swapChainFlags = 0;
+        RenderSwapChainColorSpace colorSpace = RenderSwapChainColorSpace::SRGB_NONLINEAR; // xrecomp: as given
 
         D3D12SwapChain(D3D12CommandQueue *commandQueue, const RenderSwapChainDesc &desc);
+        RenderSwapChainColorSpace getColorSpace() const override { return colorSpace; }
+        void applyColorSpace(); // xrecomp
         ~D3D12SwapChain() override;
         bool present(uint32_t textureIndex, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount) override;
         void wait() override;
