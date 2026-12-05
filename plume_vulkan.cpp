@@ -101,6 +101,7 @@ namespace plume {
         VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
         VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,
         VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME,
+        VK_EXT_DEVICE_FAULT_EXTENSION_NAME,
 #   if defined(_WIN64)
         // Lets swap chains refuse exclusive fullscreen (see VulkanSwapChain::resize).
         VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME,
@@ -2708,15 +2709,24 @@ namespace plume {
         std::vector<VkAttachmentReference> colorReferences;
         std::vector<VkImageView> imageViews;
         VkAttachmentReference depthReference = {};
+        // The render area must fit every attachment at the mip level its view selects.
+        auto includeExtent = [&](const VulkanTexture *texture, uint32_t mip) {
+            const uint32_t w = std::max(1u, texture->desc.width >> mip);
+            const uint32_t h = std::max(1u, texture->desc.height >> mip);
+            width = width ? std::min(width, w) : w;
+            height = height ? std::min(height, h) : h;
+        };
         for (uint32_t i = 0; i < desc.colorAttachmentsCount; i++) {
             const VulkanTexture *colorAttachment;
             VkImageView colorAttachmentImageView;
             RenderFormat colorAttachmentFormat;
+            uint32_t mip = 0;
             if (desc.colorAttachmentViews && desc.colorAttachmentViews[i]) {
                 const VulkanTextureView* colorAttachmentView = static_cast<const VulkanTextureView *>(desc.colorAttachmentViews[i]);
                 colorAttachment = colorAttachmentView->texture;
                 colorAttachmentImageView = colorAttachmentView->vk;
                 colorAttachmentFormat = colorAttachmentView->desc.format;
+                mip = colorAttachmentView->desc.mipSlice;
             } else {
                 colorAttachment = static_cast<const VulkanTexture *>(desc.colorAttachments[i]);
                 colorAttachmentImageView = colorAttachment->imageView;
@@ -2726,10 +2736,7 @@ namespace plume {
             colorAttachments.emplace_back(colorAttachment);
             imageViews.emplace_back(colorAttachmentImageView);
 
-            if (i == 0) {
-                width = uint32_t(colorAttachment->desc.width);
-                height = colorAttachment->desc.height;
-            }
+            includeExtent(colorAttachment, mip);
 
             VkAttachmentReference reference = {};
             reference.attachment = uint32_t(attachments.size());
@@ -2771,10 +2778,7 @@ namespace plume {
             assert((depthAttachment->desc.flags & RenderTextureFlag::DEPTH_TARGET) && "Depth attachment must be a depth target.");
             imageViews.emplace_back(depthAttachmentImageView);
 
-            if (desc.colorAttachmentsCount == 0) {
-                width = uint32_t(depthAttachment->desc.width);
-                height = depthAttachment->desc.height;
-            }
+            includeExtent(depthAttachment, depthAttachmentViewDesc.mipSlice);
 
             depthReference.attachment = uint32_t(attachments.size());
             depthReference.layout = desc.depthAttachmentReadOnly ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -3333,11 +3337,16 @@ namespace plume {
 
         if (clearRectsCount > 0) {
             for (uint32_t i = 0; i < clearRectsCount; i++) {
+                const int32_t left = std::max(0, clearRects[i].left);
+                const int32_t top = std::max(0, clearRects[i].top);
+                const int32_t right = std::min(int32_t(width), clearRects[i].right);
+                const int32_t bottom = std::min(int32_t(height), clearRects[i].bottom);
+                if (right <= left || bottom <= top) {
+                    continue;
+                }
                 VkClearRect clearRect;
-                clearRect.rect.offset.x = clearRects[i].left;
-                clearRect.rect.offset.y = clearRects[i].top;
-                clearRect.rect.extent.width = clearRects[i].right - clearRects[i].left;
-                clearRect.rect.extent.height = clearRects[i].bottom - clearRects[i].top;
+                clearRect.rect.offset = {left, top};
+                clearRect.rect.extent = {uint32_t(right - left), uint32_t(bottom - top)};
                 clearRect.baseArrayLayer = 0;
                 clearRect.layerCount = 1;
                 rectVector.emplace_back(clearRect);
@@ -3364,6 +3373,7 @@ namespace plume {
 
         thread_local std::vector<VkClearRect> rectVector;
         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+        if (rectVector.empty()) return;
 
         VkClearAttachment attachment = {};
         auto &rgba = attachment.clearValue.color.float32;
@@ -3384,6 +3394,7 @@ namespace plume {
 
         thread_local std::vector<VkClearRect> rectVector;
         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+        if (rectVector.empty()) return;
 
         VkClearAttachment attachment = {};
         attachment.clearValue.depthStencil.depth = depthValue;
@@ -4277,6 +4288,11 @@ namespace plume {
 
         // Check for supported features.
         void *featuresChain = nullptr;
+        VkPhysicalDeviceFaultFeaturesEXT faultFeatures = {};
+        if (supportedOptionalExtensions.count(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+            faultFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+            featuresChain = &faultFeatures;
+        }
         // External compute effects (including FSR) query physical-device FP16
         // support. Enable the supported features on the logical device too.
         VkPhysicalDeviceShaderFloat16Int8Features float16Features = {};
@@ -4393,6 +4409,11 @@ namespace plume {
 
         // Build the device creation chain.
         void *createDeviceChain = nullptr;
+        if (faultFeatures.deviceFault) {
+            faultFeatures.deviceFaultVendorBinary = VK_FALSE;
+            faultFeatures.pNext = createDeviceChain;
+            createDeviceChain = &faultFeatures;
+        }
         if (subgroupFound) {
             subgroupFeatures.pNext = createDeviceChain;
             createDeviceChain = &subgroupFeatures;
@@ -4537,6 +4558,12 @@ namespace plume {
             fprintf(stderr, "vkCreateDevice failed with error code 0x%X.\n", res);
             return;
         }
+        if (faultFeatures.deviceFault) {
+            getDeviceFaultInfo = reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
+                vkGetDeviceProcAddr(vk, "vkGetDeviceFaultInfoEXT"));
+        }
+        fprintf(stderr, "[GPU-FAULT] Vulkan driver fault reporting: %s\n",
+            getDeviceFaultInfo ? "enabled" : "unavailable");
 
         for (uint32_t i = 0; i < queueFamilyCount; i++) {
             for (uint32_t j = 0; j < queueFamilies[i].queues.size(); j++) {
@@ -4644,6 +4671,68 @@ namespace plume {
         if (!nullDescriptorSupported) {
             nullBuffer = createBuffer(RenderBufferDesc::DefaultBuffer(16, RenderBufferFlag::VERTEX));
         }
+    }
+
+    static const char *faultAccess(VkDeviceFaultAddressTypeEXT type) {
+        switch (type) {
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT: return "invalid read";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT: return "invalid write";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT: return "invalid execute";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_EXT: return "unknown instruction pointer";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_EXT: return "invalid instruction pointer";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_EXT: return "faulting instruction";
+        default: return "unspecified";
+        }
+    }
+
+    void VulkanDevice::reportDeviceLost(VkResult result, const char *operation) const {
+        if (result != VK_ERROR_DEVICE_LOST || !deviceLostCallback)
+            return;
+        std::call_once(faultReport, [&] {
+            fprintf(stderr, "[GPU-FAULT] Vulkan device lost at %s on %s\n", operation, physicalDeviceProperties.deviceName);
+            fflush(stderr);
+            if (!getDeviceFaultInfo) {
+                fprintf(stderr, "[GPU-FAULT] Driver fault details unavailable on this device\n");
+                return;
+            }
+            VkDeviceFaultCountsEXT counts = { VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
+            VkResult status = getDeviceFaultInfo(vk, &counts, nullptr);
+            if (status != VK_SUCCESS) {
+                fprintf(stderr, "[GPU-FAULT] Driver fault count query failed (%d)\n", int(status));
+                return;
+            }
+            // The extension accepts partial output. Keep the crash log bounded
+            // and avoid allocating according to a lost driver's counts.
+            VkDeviceFaultAddressInfoEXT addresses[16] = {};
+            VkDeviceFaultVendorInfoEXT vendors[8] = {};
+            const uint32_t totalAddresses = counts.addressInfoCount, totalVendors = counts.vendorInfoCount;
+            counts.addressInfoCount = std::min(totalAddresses, uint32_t(16));
+            counts.vendorInfoCount = std::min(totalVendors, uint32_t(8));
+            counts.vendorBinarySize = 0;
+            VkDeviceFaultInfoEXT info = { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT };
+            info.pAddressInfos = addresses;
+            info.pVendorInfos = vendors;
+            status = getDeviceFaultInfo(vk, &counts, &info);
+            if (status != VK_SUCCESS && status != VK_INCOMPLETE) {
+                fprintf(stderr, "[GPU-FAULT] Driver fault detail query failed (%d)\n", int(status));
+                return;
+            }
+            fprintf(stderr, "[GPU-FAULT] Driver description: %.*s; address records %u/%u; vendor records %u/%u\n",
+                int(VK_MAX_DESCRIPTION_SIZE), info.description[0] ? info.description : "(none supplied)",
+                counts.addressInfoCount, totalAddresses, counts.vendorInfoCount, totalVendors);
+            for (uint32_t i = 0; i < std::min(counts.addressInfoCount, uint32_t(16)); ++i) {
+                const auto &a = addresses[i];
+                fprintf(stderr, "[GPU-FAULT] %s GPU address=0x%llx precision=%llu bytes\n",
+                    faultAccess(a.addressType), (unsigned long long)a.reportedAddress, (unsigned long long)a.addressPrecision);
+            }
+            for (uint32_t i = 0; i < std::min(counts.vendorInfoCount, uint32_t(8)); ++i) {
+                const auto &v = vendors[i];
+                fprintf(stderr, "[GPU-FAULT] vendor code=0x%llx data=0x%llx %.*s\n",
+                    (unsigned long long)v.vendorFaultCode, (unsigned long long)v.vendorFaultData,
+                    int(VK_MAX_DESCRIPTION_SIZE), v.description);
+            }
+        });
+        deviceLostCallback(operation, static_cast<int32_t>(result));
     }
 
     VulkanDevice::~VulkanDevice() {
